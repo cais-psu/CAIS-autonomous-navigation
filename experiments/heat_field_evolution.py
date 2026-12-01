@@ -1,188 +1,247 @@
+
 import numpy as np
-
-import matplotlib
-matplotlib.use("TkAgg")
-
 import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
 
 from autonomous_navigation.core.environment.occupancy_grid import OccupancyGrid
-from autonomous_navigation.core.environment.local_map import LocalMap
-from autonomous_navigation.core.planners.rrt_node import RRTNode
-from autonomous_navigation.core.planners.rrt_planner import RRTPlanner
 from autonomous_navigation.core.exploration.heat_map import HeatMap
-from autonomous_navigation.core.exploration.hedac_sampler import HEDACSampler
 
 
-WIDTH = 100
-HEIGHT = 100
+# ------------------------------------------------------------
+# Experiment configuration
+# ------------------------------------------------------------
 
-SENSING_RADIUS = 20.0
-RRT_STEP_SIZE = 2.0
-RRT_ITERATIONS = 1
+GRID_WIDTH = 100
+GRID_HEIGHT = 100
 
-BETA = 10.0
+HEAT_RESOLUTION = 0.5
+SOURCE_RADIUS = 5.0
 
-NUM_STEPS = 250
+SIMULATION_DT = 0.1
+ANIMATION_DT = 0.5
 
-ROBOT_RADIUS = 1.0
-SAFETY_MARGIN = 1.0
+DIFFUSION_COEFFICIENT = 1.6
+SOURCE_STRENGTH = 40.0
+HEAT_CAP = 300.0
 
-grid = OccupancyGrid.random_environment(
-    width=WIDTH,
-    height=HEIGHT,
-    n_circles=10,
-    n_rectangles=10,
-    seed=6,
-)
-
-cspace = grid.create_configuration_space(
-    ROBOT_RADIUS + SAFETY_MARGIN
-)
-
-heat = HeatMap(
-    width=WIDTH,
-    height=HEIGHT,
-)
-
-hedac_sampler = HEDACSampler(
-    heat_map=heat,
-    gamma=BETA,
-)
-
-
-robot = RRTNode(
-    10.0,
-    10.0,
-)
-
-trajectory = [
-    (robot.x, robot.y)
+# Robot pauses at each location before moving to the next.
+WAYPOINTS = [
+    (15, 20, 10),   # x, y, dwell time
+    (35, 20, 10),
+    (35, 65, 10),
+    (70, 70, 10),
+    (80, 30, 10),
 ]
 
+ROBOT_SPEED = 2.0
 
 
-for step in range(NUM_STEPS):
-
-    print(f"\nStep {step}")
-
-    # --------------------------------------------------------
-    # 1. Deposit heat at robot position
-    # --------------------------------------------------------
-
-    heat.mark_visited(
-        int(round(robot.x)),
-        int(round(robot.y)),
-        amount=1.0,
-    )
-
-    heat.step()
-
-    local_map = LocalMap(
-        global_grid=cspace,
-        sensing_radius=SENSING_RADIUS,
-    )
-
-    local_grid = local_map.get_local_grid(
-        robot.x,
-        robot.y,
-    )
-
-    bounds = local_map.get_bounds(
-        robot.x,
-        robot.y,
-    )
-
-    rrt = RRTPlanner(
-        occupancy_grid=local_grid,
-        step_size=RRT_STEP_SIZE,
-        sampler=hedac_sampler,
-    )
-
-    rrt.build_tree(
-        start=RRTNode(robot.x, robot.y),
-        max_iters=RRT_ITERATIONS,
-        sampling_bounds=bounds,
-    )
-
-    if len(rrt.nodes) <= 1:
-        print("No valid RRT extension.")
-        continue
-
-    new_node = rrt.nodes[-1]
-
-    robot = RRTNode(
-        new_node.x,
-        new_node.y,
-    )
-
-    trajectory.append(
-        (robot.x, robot.y)
-    )
-
-    print(
-        f"Robot: ({robot.x:.2f}, {robot.y:.2f})"
-    )
-
-fig, ax = plt.subplots(
-    figsize=(10, 10)
-)
-
-ax.imshow(
-    heat.temperature.T,
-    origin="lower",
-    cmap="hot",
-    alpha=0.75,
-    extent=[0, WIDTH, 0, HEIGHT],
-)
-
-# Obstacles
-
-for obstacle in cspace.obstacles:
-    obstacle.plot(
-        ax,
-        edgecolor="black",
-        linewidth=1,
-    )
-
+# ------------------------------------------------------------
 # Robot trajectory
+# ------------------------------------------------------------
 
-trajectory = np.asarray(trajectory)
+def generate_trajectory():
+    """
+    Generate a trajectory consisting of linear motion between
+    waypoints and stationary periods at each waypoint.
+
+    Returns:
+        trajectory: list of (x, y) robot positions
+    """
+
+    trajectory = []
+
+    for i, (x, y, dwell_time) in enumerate(WAYPOINTS):
+
+        # Remain stationary at the current waypoint.
+        dwell_steps = int(dwell_time / SIMULATION_DT)
+
+        for _ in range(dwell_steps):
+            trajectory.append((x, y))
+
+        # Move toward the next waypoint.
+        if i < len(WAYPOINTS) - 1:
+
+            next_x, next_y, _ = WAYPOINTS[i + 1]
+
+            dx = next_x - x
+            dy = next_y - y
+
+            distance = np.sqrt(dx**2 + dy**2)
+
+            travel_time = distance / ROBOT_SPEED
+            travel_steps = max(
+                1,
+                int(np.ceil(travel_time / SIMULATION_DT))
+            )
+
+            for step in range(1, travel_steps + 1):
+
+                fraction = step / travel_steps
+
+                robot_x = x + fraction * dx
+                robot_y = y + fraction * dy
+
+                trajectory.append((robot_x, robot_y))
+
+    return trajectory
+
+
+# ------------------------------------------------------------
+# Initialize environment and heat map
+# ------------------------------------------------------------
+
+occupancy_grid = OccupancyGrid(
+    width=GRID_WIDTH,
+    height=GRID_HEIGHT,
+)
+
+heat_map = HeatMap(
+    occupancy_grid=occupancy_grid,
+    heat_resolution=HEAT_RESOLUTION,
+    diffusion_coefficient=DIFFUSION_COEFFICIENT,
+    internal_dt=0.025,
+    source_strength=SOURCE_STRENGTH,
+    heat_cap=HEAT_CAP,
+)
+
+trajectory = generate_trajectory()
+
+simulation_steps_per_frame = int(
+    round(ANIMATION_DT / SIMULATION_DT)
+)
+
+num_frames = int(
+    np.ceil(len(trajectory) / simulation_steps_per_frame)
+)
+
+
+# ------------------------------------------------------------
+# Visualization
+# ------------------------------------------------------------
+
+fig, ax = plt.subplots(figsize=(9, 8))
+
+heat_image = ax.imshow(
+    heat_map.temperature,
+    origin="lower",
+    extent=[
+        heat_map.x[0],
+        heat_map.x[-1],
+        heat_map.y[0],
+        heat_map.y[-1],
+    ],
+    cmap="inferno",
+    vmin=0,
+    vmax=50.0,
+    interpolation="bilinear",
+    aspect="equal",
+)
+
+colorbar = fig.colorbar(heat_image, ax=ax)
+colorbar.set_label("Temperature")
+
+# Robot position.
+robot_marker, = ax.plot(
+    [],
+    [],
+    "co",
+    markersize=9,
+    markeredgecolor="white",
+    label="Robot",
+)
+
+# Waypoint markers.
+waypoint_x = [point[0] for point in WAYPOINTS]
+waypoint_y = [point[1] for point in WAYPOINTS]
 
 ax.plot(
-    trajectory[:, 0],
-    trajectory[:, 1],
-    linewidth=1.5,
-    label="Robot trajectory",
+    waypoint_x,
+    waypoint_y,
+    "w^",
+    markersize=7,
+    markeredgecolor="black",
+    label="Waypoints",
 )
 
-# Start
+ax.set_xlim(0, GRID_WIDTH)
+ax.set_ylim(0, GRID_HEIGHT)
 
-ax.scatter(
-    trajectory[0, 0],
-    trajectory[0, 1],
-    c="cyan",
-    s=100,
-    edgecolors="black",
-    label="Start",
+ax.set_xlabel("X Position")
+ax.set_ylabel("Y Position")
+ax.set_title("Heat Equation Driven Area Coverage")
+
+ax.legend(loc="upper right")
+
+time_text = ax.text(
+    0.02,
+    0.97,
+    "",
+    transform=ax.transAxes,
+    color="white",
+    verticalalignment="top",
+    fontsize=11,
+    bbox=dict(facecolor="black", alpha=0.5),
 )
 
-# Final position
 
-ax.scatter(
-    trajectory[-1, 0],
-    trajectory[-1, 1],
-    c="lime",
-    s=100,
-    edgecolors="black",
-    label="Final position",
+# ------------------------------------------------------------
+# Animation update
+# ------------------------------------------------------------
+
+current_step = 0
+
+
+def update_animation(frame):
+
+    global current_step
+
+    # Advance the simulation between displayed frames.
+    for _ in range(simulation_steps_per_frame):
+
+        if current_step >= len(trajectory):
+            break
+
+        robot_x, robot_y = trajectory[current_step]
+
+        heat_map.update(
+            robot_x=robot_x,
+            robot_y=robot_y,
+            source_radius=SOURCE_RADIUS,
+            elapsed_time=SIMULATION_DT,
+        )
+
+        current_step += 1
+
+    # Update the displayed heat field.
+    heat_image.set_data(heat_map.temperature)
+
+    # Update robot marker.
+    if current_step > 0:
+
+        robot_x, robot_y = trajectory[
+            min(current_step - 1, len(trajectory) - 1)
+        ]
+
+        robot_marker.set_data([robot_x], [robot_y])
+
+    elapsed_time = current_step * SIMULATION_DT
+
+    time_text.set_text(
+        f"Simulation time: {elapsed_time:.1f} s"
+    )
+
+    return heat_image, robot_marker, time_text
+
+
+animation = FuncAnimation(
+    fig,
+    update_animation,
+    frames=num_frames,
+    interval=50,
+    blit=False,
+    repeat=False,
 )
-
-ax.set_xlim(0, WIDTH)
-ax.set_ylim(0, HEIGHT)
-ax.set_aspect("equal")
-ax.grid(alpha=0.2)
-
-ax.legend()
 
 plt.tight_layout()
 plt.show()

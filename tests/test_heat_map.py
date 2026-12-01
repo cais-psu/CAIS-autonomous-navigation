@@ -1,209 +1,209 @@
 import numpy as np
 import pytest
 
+from autonomous_navigation.core.environment.occupancy_grid import OccupancyGrid
 from autonomous_navigation.core.exploration.heat_map import HeatMap
 
 
-def test_heat_map_initialization():
-    """Heat map should initialize with zero temperature everywhere."""
+@pytest.fixture
+def heat_map():
+    """Create a HeatMap with the default simulation parameters."""
+    occupancy_grid = OccupancyGrid(width=100, height=100)
 
-    heat_map = HeatMap(
-        width=50,
-        height=50,
+    return HeatMap(
+        occupancy_grid=occupancy_grid,
+        heat_resolution=0.5,
+        diffusion_coefficient=1.6,
+        internal_dt=0.025,
+        source_strength=3.0,
+        heat_cap=300.0,
     )
 
-    assert heat_map.temperature.shape == (50, 50)
+
+def test_initialization(heat_map):
+    """Test that the heat map initializes with the correct dimensions."""
+
+    assert heat_map.temperature.shape == (
+        heat_map.heat_height,
+        heat_map.heat_width,
+    )
+
     assert np.all(heat_map.temperature == 0.0)
 
-
-def test_set_and_get_temperature():
-    """Temperature values should be retrievable after setting."""
-
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    heat_map.set_temperature(
-        x=5,
-        y=10,
-        value=3.5,
-    )
-
-    assert heat_map.get_temperature(
-        x=5,
-        y=10,
-    ) == 3.5
+    assert heat_map.heat_resolution == 0.5
+    assert heat_map.kappa == 1.6
+    assert heat_map.internal_dt == 0.025
 
 
-def test_mark_visited_increases_temperature():
-    """Visited cells should accumulate heat."""
+def test_heat_source_deposition(heat_map):
+    """Test heat deposition and spatial falloff."""
 
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    heat_map.mark_visited(
-        x=5,
-        y=5,
-        amount=2.0,
-    )
-
-    assert heat_map.get_temperature(
-        x=5,
-        y=5,
-    ) == 2.0
-
-    heat_map.mark_visited(
-        x=5,
-        y=5,
-        amount=1.5,
-    )
-
-    assert heat_map.get_temperature(
-        x=5,
-        y=5,
-    ) == 3.5
-
-
-def test_diffusion_spreads_heat():
-    """Heat should spread from a hot cell to neighboring cells."""
-
-    heat_map = HeatMap(
-        width=10,
-        height=10,
-        diffusion_coefficient=0.5,
+    heat_map.apply_heat_source(
+        robot_x=10.0,
+        robot_y=10.0,
+        source_radius=2.0,
         dt=0.1,
     )
 
-    heat_map.set_temperature(
-        x=5,
-        y=5,
-        value=10.0,
+    # Maximum heat deposition occurs at the robot position.
+    center_temperature = heat_map.get_temperature(10.0, 10.0)
+
+    assert center_temperature == pytest.approx(0.3)
+
+    # Heat decreases with distance from the robot.
+    half_radius_temperature = heat_map.get_temperature(11.0, 10.0)
+
+    assert half_radius_temperature == pytest.approx(0.15)
+
+    # No heat is deposited at the source radius.
+    edge_temperature = heat_map.get_temperature(12.0, 10.0)
+
+    assert edge_temperature == pytest.approx(0.0)
+
+
+def test_heat_cap(heat_map):
+    """Test that temperature cannot exceed the specified heat cap."""
+
+    for _ in range(2000):
+        heat_map.apply_heat_source(
+            robot_x=10.0,
+            robot_y=10.0,
+            source_radius=2.0,
+            dt=1.0,
+        )
+
+    assert np.max(heat_map.temperature) <= heat_map.heat_cap
+
+    assert heat_map.get_temperature(10.0, 10.0) == pytest.approx(
+        heat_map.heat_cap
     )
 
-    heat_map.diffuse()
 
-    center_temperature = heat_map.get_temperature(
-        x=5,
-        y=5,
+def test_diffusion(heat_map):
+    """Test that heat spreads from a localized temperature source."""
+
+    heat_map.set_temperature(10.0, 10.0, 10.0)
+
+    initial_center = heat_map.get_temperature(10.0, 10.0)
+
+    heat_map.diffuse(elapsed_time=0.025)
+
+    # Heat spreads to neighboring cells.
+    assert heat_map.get_temperature(10.5, 10.0) > 0.0
+    assert heat_map.get_temperature(9.5, 10.0) > 0.0
+    assert heat_map.get_temperature(10.0, 10.5) > 0.0
+    assert heat_map.get_temperature(10.0, 9.5) > 0.0
+
+    # The original heat concentration decreases.
+    assert heat_map.get_temperature(10.0, 10.0) < initial_center
+
+
+def test_diffusion_stability(heat_map):
+    """Test that diffusion remains numerically stable over time."""
+
+    heat_map.set_temperature(10.0, 10.0, 100.0)
+
+    for _ in range(1000):
+        heat_map.diffuse(elapsed_time=0.1)
+
+    assert np.all(np.isfinite(heat_map.temperature))
+    assert np.all(heat_map.temperature >= 0.0)
+
+
+def test_update_deposition_and_diffusion(heat_map):
+    """Test that update performs both deposition and diffusion."""
+
+    heat_map.update(
+        robot_x=10.0,
+        robot_y=10.0,
+        source_radius=2.0,
+        elapsed_time=0.1,
     )
 
-    neighbor_temperature = heat_map.get_temperature(
-        x=5,
-        y=4,
+    # Heat has been deposited.
+    assert heat_map.get_temperature(10.0, 10.0) > 0.0
+
+    # Heat has also diffused to neighboring cells.
+    assert heat_map.get_temperature(10.5, 10.0) > 0.0
+
+    assert np.all(np.isfinite(heat_map.temperature))
+    assert np.max(heat_map.temperature) <= heat_map.heat_cap
+
+
+def test_temperature_interpolation(heat_map):
+    """Test bilinear interpolation between heat-grid cells."""
+
+    heat_map.set_temperature(10.0, 10.0, 0.0)
+    heat_map.set_temperature(10.5, 10.0, 10.0)
+    heat_map.set_temperature(10.0, 10.5, 20.0)
+    heat_map.set_temperature(10.5, 10.5, 30.0)
+
+    # Exact grid coordinates.
+    assert heat_map.interpolate_temperature(10.0, 10.0) == pytest.approx(0.0)
+    assert heat_map.interpolate_temperature(10.5, 10.0) == pytest.approx(10.0)
+
+    # Midpoint between four cells.
+    assert heat_map.interpolate_temperature(10.25, 10.25) == pytest.approx(15.0)
+
+
+def test_interpolation_outside_map(heat_map):
+    """Test that interpolation returns zero outside the heat map."""
+
+    assert heat_map.interpolate_temperature(-1.0, 10.0) == 0.0
+    assert heat_map.interpolate_temperature(10.0, -1.0) == 0.0
+    assert heat_map.interpolate_temperature(heat_map.x[-1] + 1.0, 10.0) == 0.0
+
+
+def test_reset(heat_map):
+    """Test that reset clears the entire temperature field."""
+
+    heat_map.update(
+        robot_x=10.0,
+        robot_y=10.0,
+        source_radius=2.0,
+        elapsed_time=0.1,
     )
 
-    assert center_temperature < 10.0
-    assert neighbor_temperature > 0.0
-
-
-def test_cooling_reduces_temperature():
-    """Cooling should reduce temperature values."""
-
-    heat_map = HeatMap(
-        width=10,
-        height=10,
-        cooling_rate=1.0,
-        dt=0.1,
-    )
-
-    heat_map.set_temperature(
-        x=3,
-        y=3,
-        value=10.0,
-    )
-
-    heat_map.cool()
-
-    assert heat_map.get_temperature(
-        x=3,
-        y=3,
-    ) == pytest.approx(9.0)
-
-
-def test_step_performs_diffusion_and_cooling():
-    """Step should update the heat field."""
-
-    heat_map = HeatMap(
-        width=10,
-        height=10,
-    )
-
-    heat_map.mark_visited(
-        x=5,
-        y=5,
-        amount=10.0,
-    )
-
-    initial_temperature = heat_map.get_temperature(
-        x=5,
-        y=5,
-    )
-
-    heat_map.step()
-
-    final_temperature = heat_map.get_temperature(
-        x=5,
-        y=5,
-    )
-
-    assert final_temperature != initial_temperature
-
-
-def test_reset_clears_temperature():
-    """Reset should return all temperatures to zero."""
-
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    heat_map.mark_visited(
-        x=10,
-        y=10,
-        amount=5.0,
-    )
+    assert np.any(heat_map.temperature > 0.0)
 
     heat_map.reset()
 
-    assert np.all(
-        heat_map.temperature == 0.0
-    )
+    assert np.all(heat_map.temperature == 0.0)
 
 
-def test_out_of_bounds_temperature_access():
-    """Accessing invalid cells should raise an error."""
+def test_invalid_parameters():
+    """Test that invalid constructor parameters raise exceptions."""
 
-    heat_map = HeatMap(
-        width=10,
-        height=10,
-    )
+    occupancy_grid = OccupancyGrid(width=100, height=100)
 
     with pytest.raises(ValueError):
-        heat_map.get_temperature(
-            x=20,
-            y=20,
-        )
+        HeatMap(occupancy_grid, heat_resolution=0.0)
+
+    with pytest.raises(ValueError):
+        HeatMap(occupancy_grid, diffusion_coefficient=-1.0)
+
+    with pytest.raises(ValueError):
+        HeatMap(occupancy_grid, internal_dt=0.0)
+
+    with pytest.raises(ValueError):
+        HeatMap(occupancy_grid, source_strength=-1.0)
+
+    with pytest.raises(ValueError):
+        HeatMap(occupancy_grid, heat_cap=0.0)
 
 
-def test_out_of_bounds_mark_visited_is_ignored():
-    """
-    Marking a cell outside the map should not modify the heat field.
-    """
+def test_invalid_heat_source(heat_map):
+    """Test that invalid heat-source parameters raise exceptions."""
 
-    heat_map = HeatMap(
-        width=10,
-        height=10,
-    )
+    with pytest.raises(ValueError):
+        heat_map.apply_heat_source(10.0, 10.0, source_radius=0.0, dt=0.1)
 
-    heat_map.mark_visited(
-        x=20,
-        y=20,
-        amount=5.0,
-    )
+    with pytest.raises(ValueError):
+        heat_map.apply_heat_source(10.0, 10.0, source_radius=2.0, dt=-0.1)
 
-    assert np.all(
-        heat_map.temperature == 0.0
-    )
+
+def test_invalid_diffusion_time(heat_map):
+    """Test that negative diffusion time raises an exception."""
+
+    with pytest.raises(ValueError):
+        heat_map.diffuse(elapsed_time=-0.1)

@@ -13,16 +13,17 @@ class HeatMap:
     Temperature is increased around the robot through a spatially distributed
     heat source and subsequently diffuses according to the heat equation.
     """
-
     def __init__(
         self,
         occupancy_grid: OccupancyGrid,
         heat_resolution: float = 0.5,
         diffusion_coefficient: float = 1.6,
-        dt: float = 0.1,
+        internal_dt: float = 0.025,
         source_strength: float = 3.0,
         heat_cap: float = 300.0,
     ):
+        self.internal_dt = internal_dt
+
         self.occupancy_grid = occupancy_grid
 
         self.width = occupancy_grid.width
@@ -30,9 +31,24 @@ class HeatMap:
 
         self.heat_resolution = heat_resolution
         self.kappa = diffusion_coefficient
-        self.dt = dt
         self.source_strength = source_strength
         self.heat_cap = heat_cap
+
+
+        if heat_resolution <= 0:
+            raise ValueError("Heat resolution must be positive.")
+
+        if diffusion_coefficient < 0:
+            raise ValueError("Diffusion coefficient cannot be negative.")
+
+        if internal_dt <= 0:
+            raise ValueError("Internal time step must be positive.")
+
+        if source_strength < 0:
+            raise ValueError("Source strength cannot be negative.")
+
+        if heat_cap <= 0:
+            raise ValueError("Heat cap must be positive.")
 
         # Heat-grid dimensions.
         self.heat_width = int(np.ceil(self.width / heat_resolution)) + 1
@@ -78,6 +94,7 @@ class HeatMap:
         robot_x: float,
         robot_y: float,
         source_radius: float,
+        dt: float,
     ):
         """
         Apply continuous heat around the robot.
@@ -92,6 +109,13 @@ class HeatMap:
 
         Temperature is capped at heat_cap.
         """
+
+        if source_radius <= 0:
+            raise ValueError("Source radius must be positive.")
+
+        if dt < 0:
+            raise ValueError("Time increment cannot be negative.")
+
         d2 = (
             (self.X - robot_x) ** 2
             + (self.Y - robot_y) ** 2
@@ -109,7 +133,7 @@ class HeatMap:
 
         delta = (
             self.source_strength
-            * self.dt
+            * dt
             * weight
         )
 
@@ -119,11 +143,9 @@ class HeatMap:
             self.temperature > self.heat_cap
         ] = self.heat_cap
 
-    def diffuse(self):
-        """
-        Perform one explicit heat-diffusion step using a five-point
-        finite-difference stencil.
-        """
+    def _diffuse_substep(self, dt: float):
+        """Perform one explicit heat-diffusion substep."""
+
         T = self.temperature
 
         laplacian = (
@@ -132,14 +154,9 @@ class HeatMap:
             + np.roll(T, 1, axis=1)
             + np.roll(T, -1, axis=1)
             - 4.0 * T
-        ) / (self.heat_resolution ** 2)
+        ) / self.heat_resolution**2
 
-        T_new = (
-            T
-            + self.kappa
-            * self.dt
-            * laplacian
-        )
+        T_new = T + self.kappa * dt * laplacian
 
         # Match MATLAB edge treatment.
         T_new[0, :] = T_new[1, :]
@@ -147,30 +164,104 @@ class HeatMap:
         T_new[:, 0] = T_new[:, 1]
         T_new[:, -1] = T_new[:, -2]
 
-        # Prevent negative temperatures.
         T_new[T_new < 0.0] = 0.0
 
         self.temperature = T_new
 
-    def step(
+    def diffuse(self, elapsed_time: float):
+        """
+        Diffuse the heat field over elapsed_time using stable
+        internal numerical substeps.
+        """
+        if elapsed_time < 0:
+            raise ValueError("Elapsed time cannot be negative.")
+
+        if elapsed_time == 0:
+            return
+
+        num_substeps = max(
+            1,
+            int(np.ceil(elapsed_time / self.internal_dt)),
+        )
+
+        dt_sub = elapsed_time / num_substeps
+
+        stability = (
+            self.kappa * dt_sub
+            / self.heat_resolution**2
+        )
+
+        if stability > 0.25:
+            raise ValueError("Diffusion timestep is unstable.")
+
+        for _ in range(num_substeps):
+            self._diffuse_substep(dt_sub)
+
+    def update(
         self,
         robot_x: float,
         robot_y: float,
         source_radius: float,
+        elapsed_time: float,
     ):
         """
-        Perform one complete heat update.
+        Evolve the heat field over elapsed_time.
 
-        1. Apply continuous heat source.
-        2. Diffuse the heat field.
+        Heat deposition and diffusion are integrated together
+        using small internal time steps.
         """
-        self.apply_heat_source(
-            robot_x=robot_x,
-            robot_y=robot_y,
-            source_radius=source_radius,
+        if elapsed_time < 0:
+            raise ValueError("Elapsed time cannot be negative.")
+
+        if elapsed_time == 0:
+            return
+
+        num_substeps = max(
+            1,
+            int(np.ceil(elapsed_time / self.internal_dt)),
         )
 
-        self.diffuse()
+        dt_sub = elapsed_time / num_substeps
+
+        for _ in range(num_substeps):
+
+            self.apply_heat_source(
+                robot_x=robot_x,
+                robot_y=robot_y,
+                source_radius=source_radius,
+                dt=dt_sub,
+            )
+
+            self._diffuse_substep(dt_sub)
+
+    def interpolate_temperature(
+        self,
+        x: float,
+        y: float,
+    ) -> float:
+        """
+        Bilinearly interpolate temperature at a world coordinate.
+
+        Returns zero outside the heat-map bounds.
+        """
+        if (
+            x < self.x[0]
+            or x > self.x[-1]
+            or y < self.y[0]
+            or y > self.y[-1]
+        ):
+            return 0.0
+
+        return float(
+            np.interp(
+                y,
+                self.y,
+                np.array([
+                    np.interp(x, self.x, row)
+                    for row in self.temperature
+                ]),
+            )
+        )
 
     def reset(self):
         """Reset the heat field to zero."""
@@ -194,3 +285,18 @@ class HeatMap:
             )
 
         return ix, iy
+
+'''
+One correction to the proposed implementation above: 
+diffuse() should be a single-time-interval operation with internal 
+substeps, and update() should call it for each deposition interval. 
+Do not have diffuse() independently divide the interval again 
+unnecessarily. A clean implementation is to have a 
+private _diffuse_substep(dt) method containing the five-point stencil, 
+with update() calling that method after each heat deposition. 
+That avoids duplicated time integration and makes the class easier to 
+maintain.
+The key design decision is now clear: the heat map evolves based on 
+elapsed execution time and robot position, not on the planner's 
+path-generation or execution-cycle structure.
+'''
