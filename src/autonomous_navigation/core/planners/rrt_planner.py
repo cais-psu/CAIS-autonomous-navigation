@@ -99,6 +99,8 @@ class RRTPlanner:
         if distance == 0:
             return nearest  # or copy
 
+        extension = min(self.step_size, distance)
+
         ux = dx / distance 
         uy = dy / distance
 
@@ -158,6 +160,10 @@ class RRTPlanner:
             nearest = self.nodes[nearest_idx]
 
             new_node = self.steer(nearest, sample)
+
+            if new_node is None:
+                continue
+
             """
             if (
                 new_node.x < 0
@@ -225,7 +231,8 @@ class RRTPlanner:
     
     def generate_candidates(
         self,
-        num_samples=100
+        num_samples=100,
+        max_attempts = 10000,
     ):
         candidates = []
 
@@ -238,7 +245,10 @@ class RRTPlanner:
         else:
             xmin, xmax, ymin, ymax = self.sampling_bounds
 
-        while len(candidates) < num_samples:
+        attempts = 0
+
+        while len(candidates) < num_samples and attempts < max_attempts:
+            attempts += 1
 
             x = random.uniform(
                 xmin,
@@ -256,6 +266,11 @@ class RRTPlanner:
             ):
                 candidates.append(
                     [x, y]
+                )
+
+            if not candidates:
+                raise RuntimeError(
+                    "Unable to generate free sampling candidates."
                 )
 
         return np.array(candidates)
@@ -302,6 +317,9 @@ class RRTPlanner:
                 sample,
             )
 
+            if new_node is None:
+                continue
+            
             if not self.grid.in_bounds(
                 int(new_node.x),
                 int(new_node.y),
