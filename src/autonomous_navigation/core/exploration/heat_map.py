@@ -34,7 +34,6 @@ class HeatMap:
         self.source_strength = source_strength
         self.heat_cap = heat_cap
 
-
         if heat_resolution <= 0:
             raise ValueError("Heat resolution must be positive.")
 
@@ -59,6 +58,8 @@ class HeatMap:
         self.y = np.arange(self.heat_height) * heat_resolution
 
         self.X, self.Y = np.meshgrid(self.x, self.y)
+
+        self.obstacle_mask = self._create_obstacle_mask()
 
         # Temperature field.
         self.temperature = np.zeros(
@@ -121,7 +122,10 @@ class HeatMap:
             + (self.Y - robot_y) ** 2
         )
 
-        mask = d2 <= source_radius ** 2
+        mask = (
+            (d2 <= source_radius ** 2 )
+            & (~self.obstacle_mask)
+        )
 
         if not np.any(mask):
             return
@@ -144,26 +148,64 @@ class HeatMap:
         ] = self.heat_cap
 
     def _diffuse_substep(self, dt: float):
-        """Perform one explicit heat-diffusion substep."""
+        """
+        Perform one explicit heat-diffusion substep.
+
+        Obstacles and map boundaries impose zero-flux (adiabatic)
+        boundary conditions. Heat only diffuses between adjacent
+        free cells.
+        """
 
         T = self.temperature
+        free = ~self.obstacle_mask
 
-        laplacian = (
-            np.roll(T, 1, axis=0)
-            + np.roll(T, -1, axis=0)
-            + np.roll(T, 1, axis=1)
-            + np.roll(T, -1, axis=1)
-            - 4.0 * T
-        ) / self.heat_resolution**2
+        # Neighboring free-cell masks.
+        up = np.roll(free, 1, axis=0)
+        down = np.roll(free, -1, axis=0)
+        left = np.roll(free, 1, axis=1)
+        right = np.roll(free, -1, axis=1)
+
+        # Disable wraparound connections at map boundaries.
+        up[0, :] = False
+        down[-1, :] = False
+        left[:, 0] = False
+        right[:, -1] = False
+
+        # Temperature differences across valid free-space connections.
+        laplacian = np.zeros_like(T)
+
+        laplacian += np.where(
+            free & up,
+            np.roll(T, 1, axis=0) - T,
+            0.0,
+        )
+
+        laplacian += np.where(
+            free & down,
+            np.roll(T, -1, axis=0) - T,
+            0.0,
+        )
+
+        laplacian += np.where(
+            free & left,
+            np.roll(T, 1, axis=1) - T,
+            0.0,
+        )
+
+        laplacian += np.where(
+            free & right,
+            np.roll(T, -1, axis=1) - T,
+            0.0,
+        )
+
+        laplacian /= self.heat_resolution**2
 
         T_new = T + self.kappa * dt * laplacian
 
-        # Match MATLAB edge treatment.
-        T_new[0, :] = T_new[1, :]
-        T_new[-1, :] = T_new[-2, :]
-        T_new[:, 0] = T_new[:, 1]
-        T_new[:, -1] = T_new[:, -2]
+        # Obstacles cannot contain or receive heat.
+        T_new[self.obstacle_mask] = 0.0
 
+        # Prevent small negative numerical values.
         T_new[T_new < 0.0] = 0.0
 
         self.temperature = T_new
@@ -222,6 +264,17 @@ class HeatMap:
         )
 
         dt_sub = elapsed_time / num_substeps
+
+        stability = (
+            self.kappa * dt_sub
+            / self.heat_resolution**2
+        )
+
+        if stability > 0.25:
+            raise ValueError("Diffusion timestep is unstable.")
+
+        for _ in range(num_substeps):
+            self._diffuse_substep(dt_sub)
 
         for _ in range(num_substeps):
 
@@ -286,6 +339,32 @@ class HeatMap:
 
         return ix, iy
 
+    def _create_obstacle_mask(self) -> np.ndarray:
+        """
+        Map occupancy-grid obstacles onto the heat grid.
+
+        Heat-grid coordinates are mapped to the nearest occupancy-grid
+        cell. Coordinates outside the occupancy grid are clamped to
+        its boundary.
+        """
+
+        occupancy_x = np.clip(
+            np.floor(self.x + 0.5).astype(int),
+            0,
+            self.occupancy_grid.width - 1,
+        )
+
+        occupancy_y = np.clip(
+            np.floor(self.y + 0.5).astype(int),
+            0,
+            self.occupancy_grid.height - 1,
+        )
+
+        return (
+            self.occupancy_grid.grid[
+                np.ix_(occupancy_y, occupancy_x)
+            ] == 1
+        )
 '''
 One correction to the proposed implementation above: 
 diffuse() should be a single-time-interval operation with internal 

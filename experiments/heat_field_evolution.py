@@ -11,6 +11,7 @@ from autonomous_navigation.core.exploration.heat_map import HeatMap
 # Experiment configuration
 # ------------------------------------------------------------
 
+
 GRID_WIDTH = 100
 GRID_HEIGHT = 100
 
@@ -24,13 +25,14 @@ DIFFUSION_COEFFICIENT = 1.6
 SOURCE_STRENGTH = 40.0
 HEAT_CAP = 300.0
 
-# Robot pauses at each location before moving to the next.
 WAYPOINTS = [
-    (15, 20, 10),   # x, y, dwell time
-    (35, 20, 10),
-    (35, 65, 10),
-    (70, 70, 10),
-    (80, 30, 10),
+    (15, 20, 5),
+    (30, 20, 5),
+    (38, 40, 5),
+    (55, 47, 5),
+    (65, 47, 5),
+    (75, 35, 5),
+    (80, 20, 5),
 ]
 
 ROBOT_SPEED = 2.0
@@ -96,6 +98,14 @@ occupancy_grid = OccupancyGrid(
     height=GRID_HEIGHT,
 )
 
+# Vertical obstacle wall with a passage.
+for x in range(45, 48):
+    for y in range(10, 81):
+
+        # Leave an opening between y = 42 and y = 52.
+        if not (42 <= y <= 52):
+            occupancy_grid.set_obstacle(x, y)
+
 heat_map = HeatMap(
     occupancy_grid=occupancy_grid,
     heat_resolution=HEAT_RESOLUTION,
@@ -122,8 +132,13 @@ num_frames = int(
 
 fig, ax = plt.subplots(figsize=(9, 8))
 
+ax.set_facecolor("#555555")
+
 heat_image = ax.imshow(
-    heat_map.temperature,
+    np.ma.masked_where(
+        heat_map.obstacle_mask,
+        heat_map.temperature,
+    ),
     origin="lower",
     extent=[
         heat_map.x[0],
@@ -214,7 +229,13 @@ def update_animation(frame):
         current_step += 1
 
     # Update the displayed heat field.
-    heat_image.set_data(heat_map.temperature)
+    heat_image.set_data(
+        np.ma.masked_where(
+        heat_map.obstacle_mask,
+        heat_map.temperature,
+    )
+
+    )
 
     # Update robot marker.
     if current_step > 0:
