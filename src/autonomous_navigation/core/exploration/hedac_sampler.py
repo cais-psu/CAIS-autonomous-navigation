@@ -1,3 +1,4 @@
+
 import numpy as np
 
 from autonomous_navigation.core.exploration.heat_map import HeatMap
@@ -7,15 +8,9 @@ class HEDACSampler:
     """
     Heat Equation Driven Area Coverage (HEDAC) sampler.
 
-    Selects exploration samples according to a heat distribution.
-
-    Low temperature regions are favored:
-    
-        w(x,y) = exp(-gamma * T(x,y))
-
-    where:
-        T(x,y) = heat value
-        gamma = sampling bias strength
+    Selects exploration samples according to the current
+    heat distribution. Lower-temperature regions receive
+    higher sampling probabilities.
     """
 
     def __init__(
@@ -23,92 +18,63 @@ class HEDACSampler:
         heat_map: HeatMap,
         gamma: float = 2.0,
     ):
-        """
-        Parameters
-        ----------
-        heat_map : HeatMap
-            Current exploration heat field.
-
-        gamma : float
-            Strength of HEDAC sampling bias.
-            Larger values favor low-temperature regions more strongly.
-        """
+        if gamma < 0:
+            raise ValueError("gamma must be nonnegative.")
 
         self.heat_map = heat_map
         self.gamma = gamma
 
-
     def select_sample(
         self,
         candidates: np.ndarray,
-    ) -> tuple[int, int]:
+    ) -> tuple[float, float]:
         """
         Select a candidate point using HEDAC weighting.
 
         Parameters
         ----------
         candidates : np.ndarray
-            Candidate points with shape (N,2):
-
-            [
-                [x1,y1],
-                [x2,y2],
-                ...
-            ]
+            Candidate points with shape (N, 2).
 
         Returns
         -------
-        tuple[int,int]
-            Selected (x,y) sample.
+        tuple[float, float]
+            Selected (x, y) sample.
         """
 
+        candidates = np.asarray(candidates, dtype=float)
+
+        if candidates.ndim != 2 or candidates.shape[1] != 2:
+            raise ValueError("Candidates must have shape (N, 2).")
+
         if len(candidates) == 0:
-            raise ValueError(
-                "Candidate list cannot be empty."
+            raise ValueError("Candidate list cannot be empty.")
+
+        temperatures = np.array([
+            self.heat_map.get_temperature(
+                int(x),
+                int(y),
             )
+            for x, y in candidates
+        ])
 
+        if not np.all(np.isfinite(temperatures)):
+            raise ValueError("Heat map returned invalid temperature values.")
 
-        temperatures = np.array(
-            [
-                self.heat_map.get_temperature(
-                    int(x),
-                    int(y),
-                )
-                for x, y in candidates
-            ]
-        )
+        # Numerically stable HEDAC weighting
+        shifted_temperatures = temperatures - np.min(temperatures)
 
-
-        # HEDAC probability weighting
         weights = np.exp(
-            -self.gamma * temperatures
+            -self.gamma * shifted_temperatures
         )
 
-
-        # Normalize
-        total_weight = np.sum(weights)
-
-        if total_weight == 0:
-            probabilities = np.ones(
-                len(candidates)
-            ) / len(candidates)
-
-        else:
-            probabilities = (
-                weights / total_weight
-            )
-
+        probabilities = weights / np.sum(weights)
 
         index = np.random.choice(
             len(candidates),
             p=probabilities,
         )
 
-
         selected = candidates[index]
 
-
-        return (
-            float(selected[0]),
-            float(selected[1]),
-        )
+        return float(selected[0]), float(selected[1])

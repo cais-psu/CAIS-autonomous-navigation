@@ -1,195 +1,155 @@
+
 import numpy as np
 import pytest
 
-from autonomous_navigation.core.exploration.heat_map import HeatMap
 from autonomous_navigation.core.exploration.hedac_sampler import HEDACSampler
 
 
-def test_sampler_initialization():
-    """Sampler should store heat map and gamma."""
+class MockHeatMap:
+    def __init__(self, temperatures):
+        self.temperatures = temperatures
 
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    sampler = HEDACSampler(
-        heat_map,
-        gamma=2.0,
-    )
-
-    assert sampler.heat_map is heat_map
-    assert sampler.gamma == 2.0
+    def get_temperature(self, x, y):
+        return self.temperatures[(x, y)]
 
 
-def test_empty_candidates_raise_error():
-    """Selecting from an empty candidate set should fail."""
-
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    sampler = HEDACSampler(
-        heat_map
-    )
-
-    candidates = np.empty(
-        (0, 2),
-        dtype=int,
-    )
+def test_empty_candidates():
+    heat_map = MockHeatMap({})
+    sampler = HEDACSampler(heat_map)
 
     with pytest.raises(ValueError):
-        sampler.select_sample(
-            candidates
-        )
+        sampler.select_sample(np.empty((0, 2)))
 
 
-def test_selected_sample_is_valid_candidate():
-    """Returned sample should always be one of the candidates."""
+def test_invalid_candidate_shape():
+    heat_map = MockHeatMap({})
+    sampler = HEDACSampler(heat_map)
 
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
+    with pytest.raises(ValueError):
+        sampler.select_sample(np.array([1, 2, 3]))
 
-    sampler = HEDACSampler(
-        heat_map
-    )
 
-    candidates = np.array(
-        [
-            [1, 1],
-            [5, 5],
-            [10, 10],
-        ]
-    )
+def test_negative_gamma():
+    heat_map = MockHeatMap({})
 
-    sample = sampler.select_sample(
-        candidates
-    )
+    with pytest.raises(ValueError):
+        HEDACSampler(heat_map, gamma=-1.0)
 
-    assert sample in [
-        (1, 1),
-        (5, 5),
-        (10, 10),
+
+def test_zero_gamma_samples_uniformly():
+    heat_map = MockHeatMap({
+        (0, 0): 0.0,
+        (1, 0): 100.0,
+    })
+
+    sampler = HEDACSampler(heat_map, gamma=0.0)
+
+    candidates = np.array([
+        [0, 0],
+        [1, 0],
+    ])
+
+    np.random.seed(42)
+
+    selections = [
+        sampler.select_sample(candidates)
+        for _ in range(1000)
     ]
 
+    first_probability = np.mean([
+        selection == (0.0, 0.0)
+        for selection in selections
+    ])
 
-def test_low_temperature_is_preferred():
-    """
-    Low-temperature cells should be selected more frequently
-    than high-temperature cells.
-    """
-
-    np.random.seed(42)
-
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
-
-    # Candidate A: cold
-    heat_map.set_temperature(
-        x=5,
-        y=5,
-        value=0.0,
-    )
-
-    # Candidate B: hot
-    heat_map.set_temperature(
-        x=10,
-        y=10,
-        value=10.0,
-    )
-
-    sampler = HEDACSampler(
-        heat_map,
-        gamma=2.0,
-    )
-
-    candidates = np.array(
-        [
-            [5, 5],
-            [10, 10],
-        ]
-    )
-
-    selections = []
-
-    for _ in range(1000):
-        selections.append(
-            sampler.select_sample(
-                candidates
-            )
-        )
-
-    cold_count = selections.count(
-        (5, 5)
-    )
-
-    hot_count = selections.count(
-        (10, 10)
-    )
-
-    assert cold_count > hot_count
+    assert first_probability == pytest.approx(0.5, abs=0.05)
 
 
-def test_equal_temperature_gives_equal_probability():
-    """
-    Candidates with identical temperatures should have
-    approximately equal selection probability.
-    """
+def test_lower_temperature_is_favored():
+    heat_map = MockHeatMap({
+        (0, 0): 0.0,
+        (1, 0): 5.0,
+    })
+
+    sampler = HEDACSampler(heat_map, gamma=0.5)
+
+    candidates = np.array([
+        [0, 0],
+        [1, 0],
+    ])
 
     np.random.seed(42)
 
-    heat_map = HeatMap(
-        width=20,
-        height=20,
-    )
+    selections = [
+        sampler.select_sample(candidates)
+        for _ in range(1000)
+    ]
 
-    heat_map.set_temperature(
-        x=5,
-        y=5,
-        value=2.0,
-    )
+    low_temperature_probability = np.mean([
+        selection == (0.0, 0.0)
+        for selection in selections
+    ])
 
-    heat_map.set_temperature(
-        x=10,
-        y=10,
-        value=2.0,
-    )
+    assert low_temperature_probability > 0.9
 
-    sampler = HEDACSampler(
-        heat_map,
-        gamma=2.0,
-    )
 
-    candidates = np.array(
-        [
-            [5, 5],
-            [10, 10],
-        ]
-    )
+def test_equal_temperatures():
+    heat_map = MockHeatMap({
+        (0, 0): 10.0,
+        (1, 0): 10.0,
+    })
 
-    selections = []
+    sampler = HEDACSampler(heat_map, gamma=2.0)
 
-    for _ in range(1000):
-        selections.append(
-            sampler.select_sample(
-                candidates
-            )
-        )
+    candidates = np.array([
+        [0, 0],
+        [1, 0],
+    ])
 
-    first_count = selections.count(
-        (5, 5)
-    )
+    np.random.seed(42)
 
-    second_count = selections.count(
-        (10, 10)
-    )
+    selections = [
+        sampler.select_sample(candidates)
+        for _ in range(1000)
+    ]
 
-    # Allow statistical variation
-    ratio = first_count / second_count
+    first_probability = np.mean([
+        selection == (0.0, 0.0)
+        for selection in selections
+    ])
 
-    assert 0.75 < ratio < 1.33
+    assert first_probability == pytest.approx(0.5, abs=0.05)
+
+
+def test_large_temperatures_remain_valid():
+    heat_map = MockHeatMap({
+        (0, 0): 250.0,
+        (1, 0): 300.0,
+    })
+
+    sampler = HEDACSampler(heat_map, gamma=2.0)
+
+    candidates = np.array([
+        [0, 0],
+        [1, 0],
+    ])
+
+    selected = sampler.select_sample(candidates)
+
+    assert selected in [(0.0, 0.0), (1.0, 0.0)]
+
+
+def test_invalid_temperatures():
+    heat_map = MockHeatMap({
+        (0, 0): np.nan,
+        (1, 0): 10.0,
+    })
+
+    sampler = HEDACSampler(heat_map)
+
+    candidates = np.array([
+        [0, 0],
+        [1, 0],
+    ])
+
+    with pytest.raises(ValueError):
+        sampler.select_sample(candidates)

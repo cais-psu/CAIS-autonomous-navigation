@@ -207,3 +207,53 @@ def test_invalid_diffusion_time(heat_map):
 
     with pytest.raises(ValueError):
         heat_map.diffuse(elapsed_time=-0.1)
+
+def test_heat_source_does_not_deposit_inside_obstacles():
+    occupancy_grid = OccupancyGrid(20, 20)
+
+    for y in range(5, 15):
+        occupancy_grid.set_obstacle(10, y)
+
+    heat_map = HeatMap(
+        occupancy_grid,
+        heat_resolution=0.5,
+    )
+
+    heat_map.apply_heat_source(
+        robot_x=9,
+        robot_y=10,
+        source_radius=5,
+        dt=1.0,
+    )
+
+    assert np.all(
+        heat_map.temperature[heat_map.obstacle_mask] == 0.0
+    )
+
+
+def test_heat_does_not_diffuse_through_obstacle_wall():
+    occupancy_grid = OccupancyGrid(20, 20)
+
+    # Create a wall spanning the entire map height.
+    for y in range(20):
+        occupancy_grid.set_obstacle(10, y)
+
+    heat_map = HeatMap(
+        occupancy_grid,
+        heat_resolution=0.5,
+    )
+
+    # Initialize heat on the left side of the wall.
+    heat_map.set_temperature(8, 10, 10.0)
+
+    heat_map.diffuse(elapsed_time=1.0)
+
+    # Heat must not appear on the right side.
+    right_side = heat_map.temperature[:, heat_map.x > 10]
+
+    assert np.all(right_side == 0.0)
+
+    # Obstacle cells must remain at zero temperature.
+    assert np.all(
+        heat_map.temperature[heat_map.obstacle_mask] == 0.0
+    )
